@@ -387,6 +387,64 @@ def test_worker_no_dead_end_help_request_is_scoped_deduplicated_and_truth_bounde
     assert runtime.PERSISTED["help_requests"] is runtime.namespace["HELP_REQUESTS"]
 
 
+
+def test_admin_can_share_source_checked_resources_with_worker_without_claiming_a_referral():
+    worker = login("jordan")
+    employer = login("owner")
+    admin = login("admin")
+    request = client.post(
+        "/api/worker/help-requests",
+        headers=auth(worker),
+        json={"blocker": "CHILDCARE", "details": "Fictional shift schedule conflicts with available child care."},
+    ).json()
+
+    catalog = client.get("/api/admin/help-resources", headers=auth(admin))
+    assert catalog.status_code == 200
+    assert catalog.json()["truth_state"] == "OFFICIAL_SOURCE_CHECKED_DIRECTORY_ONLY"
+    assert client.get("/api/admin/help-resources", headers=auth(worker)).status_code == 403
+
+    wrong_category = client.patch(
+        f"/api/admin/help-requests/{request['id']}",
+        headers=auth(admin),
+        json={"state": "WAITING_ON_WORKER", "resource_ids": ["upward_transitions_local_travel"]},
+    )
+    assert wrong_category.status_code == 422
+
+    shared = client.patch(
+        f"/api/admin/help-requests/{request['id']}",
+        headers=auth(admin),
+        json={"state": "WAITING_ON_WORKER", "resource_ids": ["okdhs_child_care_subsidy", "ok_child_care_resource_referral"]},
+    )
+    assert shared.status_code == 200
+    assert shared.json()["state"] == "WAITING_ON_WORKER"
+    assert shared.json()["resolution_authority"] == "NONE"
+
+    own = client.get("/api/worker/help-requests", headers=auth(worker))
+    assert own.status_code == 200
+    item = own.json()["items"][0]
+    assert len(item["shared_resources"]) == 2
+    resources_by_id = {resource["id"]: resource for resource in item["shared_resources"]}
+    subsidy = resources_by_id["okdhs_child_care_subsidy"]
+    assert subsidy["source_status"] == "OFFICIAL_SOURCE_CHECKED"
+    assert subsidy["availability_state"] == "NOT_CONFIRMED"
+    assert subsidy["contact_status"] == "NOT_CONTACTED_BY_TRADE_NETWORK"
+    assert "participating" in subsidy["eligibility"]
+    assert subsidy["source_checked_at"] == "2026-12-05"
+    assert resources_by_id["ok_child_care_resource_referral"]["contact"].startswith("Call")
+
+    assert client.get("/api/next-action", headers=auth(worker)).json()["code"] == "RESPOND_TO_HELP_REQUEST"
+    assert client.get("/api/worker/help-requests", headers=auth(employer)).status_code == 403
+
+    duplicate_share = client.patch(
+        f"/api/admin/help-requests/{request['id']}",
+        headers=auth(admin),
+        json={"state": "WAITING_ON_WORKER", "resource_ids": ["okdhs_child_care_subsidy"]},
+    )
+    assert duplicate_share.status_code == 200
+    refreshed = client.get("/api/worker/help-requests", headers=auth(worker)).json()["items"][0]
+    assert len(refreshed["shared_resources"]) == 2
+
+
 def test_worker_help_request_rejects_unknown_blockers_and_oversized_details():
     worker = login("jordan")
     bad_blocker = client.post(
