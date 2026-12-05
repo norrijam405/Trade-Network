@@ -3,7 +3,7 @@
 Purpose: remove Windows and frontend-build dependencies from the user-live gate while preserving the same critical product journey.
 
 ## Demo journey
-Worker -> introduction -> Employer accept -> conversation -> message -> interview proposal -> Worker accept -> confirmed meeting.
+Worker -> introduction -> Employer accept -> conversation -> message -> interview proposal -> Worker accept -> confirmed meeting -> Employer completion report -> private outcome -> Worker acknowledge/dispute.
 
 Also:
 Customer request -> matched business.
