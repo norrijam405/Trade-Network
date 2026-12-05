@@ -19,3 +19,9 @@ Password: `TradeDemo123!`
 ## Truth
 This is a hosted pilot preview with in-memory fictional data.
 It is not production persistence, market validation, or regulatory verification.
+## Interview outcome sequencing
+- A mutually confirmed interview remains in preparation until the employer reports that it took place.
+- The completion report is an employer statement with `EMPLOYER_CONFIRMED` truth and `NONE` authority; it is not independent verification.
+- Offer, follow-up, or non-selection reports require that completion report.
+- Cancellation, no-show, and reschedule reports remain available when the interview did not take place and cannot be combined with a completion report.
+- Worker acknowledgement or dispute remains private and does not create a public rating or verified employment record.
