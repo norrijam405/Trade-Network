@@ -428,7 +428,7 @@ def test_admin_can_share_source_checked_resources_with_worker_without_claiming_a
     assert subsidy["source_status"] == "OFFICIAL_SOURCE_CHECKED"
     assert subsidy["availability_state"] == "NOT_CONFIRMED"
     assert subsidy["contact_status"] == "NOT_CONTACTED_BY_TRADE_NETWORK"
-    assert "participating" in subsidy["eligibility"]
+    assert "provider must participate" in subsidy["eligibility"]
     assert subsidy["source_checked_at"] == "2026-12-05"
     assert resources_by_id["ok_child_care_resource_referral"]["contact"].startswith("Call")
 
