@@ -8,6 +8,7 @@ Worker -> introduction -> Employer accept -> conversation -> message -> intervie
 Also:
 Customer request -> matched business.
 Admin -> Control Tower with UNKNOWN decision state.
+Worker blocker -> Admin human review -> source-checked public resource options -> Worker follow-up. Resource sharing is not a provider referral, confirmed availability, or proof of assistance.
 
 ## Demo identities
 Password: `TradeDemo123!`
