@@ -270,6 +270,16 @@ def test_employer_next_action_progresses_through_real_journey():
     r = client.get("/api/next-action", headers=auth(owner))
     assert r.json()["code"] == "PREPARE_INTERVIEW"
 
+    completion = client.post(
+        f"/api/partner/meetings/{proposed.json()['id']}/completion-report",
+        headers=auth(owner),
+        json={},
+    )
+    assert completion.status_code == 200
+    assert completion.json()["employer_completion_report"]["truth_state"] == "EMPLOYER_CONFIRMED"
+    assert client.get("/api/next-action", headers=auth(owner)).json()["code"] == "RECORD_INTERVIEW_OUTCOME"
+    assert client.get("/api/next-action", headers=auth(worker)).json()["code"] == "WAIT_FOR_EMPLOYER_OUTCOME"
+
 
 def test_customer_and_admin_cannot_use_worker_employer_next_action():
     customer = login("customer")
@@ -520,7 +530,59 @@ def _confirmed_interview():
     confirmed = client.post(f"/api/meetings/{proposed.json()['id']}/accept", headers=auth(worker))
     assert confirmed.status_code == 200
     assert confirmed.json()["state"] == "CONFIRMED"
+    completion = client.post(
+        f"/api/partner/meetings/{proposed.json()['id']}/completion-report",
+        headers=auth(employer),
+        json={},
+    )
+    assert completion.status_code == 200
     return worker, employer, proposed.json()["id"]
+
+
+
+def test_employer_completion_report_is_role_scoped_and_idempotent():
+    worker = login("jordan")
+    employer = login("owner")
+    other_employer = login("owner2")
+    intro = client.post("/api/intros", headers=auth(worker), json={"opportunity_id": "n2"}).json()
+    accepted = client.post(f"/api/partner/intros/{intro['id']}/accept", headers=auth(employer)).json()
+    proposed = client.post(
+        "/api/meetings",
+        headers=auth(employer),
+        json={"conversation_id": accepted["conversation"]["id"], "start_at": "Tomorrow 10:00 AM", "end_at": "Tomorrow 10:30 AM"},
+    ).json()
+    confirmed = client.post(f"/api/meetings/{proposed['id']}/accept", headers=auth(worker))
+    assert confirmed.status_code == 200
+
+    worker_denied = client.post(
+        f"/api/partner/meetings/{proposed['id']}/completion-report",
+        headers=auth(worker),
+        json={},
+    )
+    assert worker_denied.status_code == 403
+    other_employer_denied = client.post(
+        f"/api/partner/meetings/{proposed['id']}/completion-report",
+        headers=auth(other_employer),
+        json={},
+    )
+    assert other_employer_denied.status_code == 403
+
+    first = client.post(
+        f"/api/partner/meetings/{proposed['id']}/completion-report",
+        headers=auth(employer),
+        json={},
+    )
+    assert first.status_code == 200
+    assert first.json()["employer_completion_report"]["truth_state"] == "EMPLOYER_CONFIRMED"
+    second = client.post(
+        f"/api/partner/meetings/{proposed['id']}/completion-report",
+        headers=auth(employer),
+        json={},
+    )
+    assert second.status_code == 200
+    assert second.json()["employer_completion_report"]["recorded_at"] == first.json()["employer_completion_report"]["recorded_at"]
+    assert client.get("/api/next-action", headers=auth(worker)).json()["code"] == "WAIT_FOR_EMPLOYER_OUTCOME"
+    assert client.get("/api/next-action", headers=auth(employer)).json()["code"] == "RECORD_INTERVIEW_OUTCOME"
 
 
 def test_employer_outcome_is_private_report_and_worker_can_dispute():
@@ -593,6 +655,20 @@ def test_interview_outcome_requires_confirmed_meeting_and_valid_status():
     assert too_early.status_code == 409
     confirmed = client.post(f"/api/meetings/{proposed['id']}/accept", headers=auth(worker))
     assert confirmed.status_code == 200
+    premature_after_confirmation = client.post(
+        f"/api/partner/meetings/{proposed['id']}/outcome",
+        headers=auth(employer),
+        json={"status": "FOLLOW_UP"},
+    )
+    assert premature_after_confirmation.status_code == 409
+
+    completion = client.post(
+        f"/api/partner/meetings/{proposed['id']}/completion-report",
+        headers=auth(employer),
+        json={},
+    )
+    assert completion.status_code == 200
+
     invalid = client.post(
         f"/api/partner/meetings/{proposed['id']}/outcome",
         headers=auth(employer),
