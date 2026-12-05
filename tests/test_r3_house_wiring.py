@@ -514,7 +514,7 @@ def test_worker_can_reply_to_admin_follow_up_and_return_request_to_review_queue(
     assert admin_queue.json()["items"][0]["worker_responses"][-1]["message"] == "I can reach the Tuesday and Thursday shifts."
     assert client.get("/api/next-action", headers=auth(worker)).json()["code"] != "RESPOND_TO_HELP_REQUEST"
 
-def _confirmed_interview():
+def _confirmed_interview_without_completion():
     worker = login("jordan")
     employer = login("owner")
     intro = client.post("/api/intros", headers=auth(worker), json={"opportunity_id": "n2"}).json()
@@ -530,13 +530,18 @@ def _confirmed_interview():
     confirmed = client.post(f"/api/meetings/{proposed.json()['id']}/accept", headers=auth(worker))
     assert confirmed.status_code == 200
     assert confirmed.json()["state"] == "CONFIRMED"
+    return worker, employer, proposed.json()["id"]
+
+
+def _confirmed_interview():
+    worker, employer, meeting_id = _confirmed_interview_without_completion()
     completion = client.post(
-        f"/api/partner/meetings/{proposed.json()['id']}/completion-report",
+        f"/api/partner/meetings/{meeting_id}/completion-report",
         headers=auth(employer),
         json={},
     )
     assert completion.status_code == 200
-    return worker, employer, proposed.json()["id"]
+    return worker, employer, meeting_id
 
 
 
@@ -583,6 +588,28 @@ def test_employer_completion_report_is_role_scoped_and_idempotent():
     assert second.json()["employer_completion_report"]["recorded_at"] == first.json()["employer_completion_report"]["recorded_at"]
     assert client.get("/api/next-action", headers=auth(worker)).json()["code"] == "WAIT_FOR_EMPLOYER_OUTCOME"
     assert client.get("/api/next-action", headers=auth(employer)).json()["code"] == "RECORD_INTERVIEW_OUTCOME"
+
+
+
+def test_employer_can_report_non_occurrence_without_completion_report():
+    worker, employer, meeting_id = _confirmed_interview_without_completion()
+    reported = client.post(
+        f"/api/partner/meetings/{meeting_id}/outcome",
+        headers=auth(employer),
+        json={"status": "NO_SHOW", "note": "Fictional attendance report."},
+    )
+    assert reported.status_code == 200
+    assert reported.json()["employer_outcome"]["status"] == "NO_SHOW"
+    assert reported.json()["employer_outcome"]["truth_state"] == "EMPLOYER_CONFIRMED"
+    assert reported.json()["outcome_authority"] == "NONE"
+    assert client.get("/api/next-action", headers=auth(worker)).json()["code"] == "REVIEW_INTERVIEW_OUTCOME"
+
+    contradictory_completion = client.post(
+        f"/api/partner/meetings/{meeting_id}/completion-report",
+        headers=auth(employer),
+        json={},
+    )
+    assert contradictory_completion.status_code == 409
 
 
 def test_employer_outcome_is_private_report_and_worker_can_dispute():
@@ -653,6 +680,12 @@ def test_interview_outcome_requires_confirmed_meeting_and_valid_status():
         json={"status": "NOT_SELECTED"},
     )
     assert too_early.status_code == 409
+    completion_too_early = client.post(
+        f"/api/partner/meetings/{proposed['id']}/completion-report",
+        headers=auth(employer),
+        json={},
+    )
+    assert completion_too_early.status_code == 409
     confirmed = client.post(f"/api/meetings/{proposed['id']}/accept", headers=auth(worker))
     assert confirmed.status_code == 200
     premature_after_confirmation = client.post(
