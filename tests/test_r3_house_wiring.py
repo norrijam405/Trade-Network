@@ -445,6 +445,91 @@ def test_admin_can_share_source_checked_resources_with_worker_without_claiming_a
     assert len(refreshed["shared_resources"]) == 2
 
 
+def test_worker_resource_followup_returns_to_admin_queue_and_gets_reviewed():
+    worker = login("jordan")
+    employer = login("owner")
+    admin = login("admin")
+    request = client.post(
+        "/api/worker/help-requests",
+        headers=auth(worker),
+        json={"blocker": "CHILDCARE", "details": "Fictional worker needs care around a new shift."},
+    ).json()
+
+    shared = client.patch(
+        f"/api/admin/help-requests/{request['id']}",
+        headers=auth(admin),
+        json={"state": "WAITING_ON_WORKER", "resource_ids": ["okdhs_child_care_subsidy"]},
+    )
+    assert shared.status_code == 200
+
+    unshared = client.post(
+        f"/api/worker/help-requests/{request['id']}/resource-followups",
+        headers=auth(worker),
+        json={"resource_id": "ok_child_care_resource_referral", "outcome": "NOT_ELIGIBLE"},
+    )
+    assert unshared.status_code == 409
+
+    invalid = client.post(
+        f"/api/worker/help-requests/{request['id']}/resource-followups",
+        headers=auth(worker),
+        json={"resource_id": "okdhs_child_care_subsidy", "outcome": "GUARANTEED"},
+    )
+    assert invalid.status_code == 422
+
+    too_long = client.post(
+        f"/api/worker/help-requests/{request['id']}/resource-followups",
+        headers=auth(worker),
+        json={"resource_id": "okdhs_child_care_subsidy", "outcome": "NOT_ELIGIBLE", "details": "x" * 501},
+    )
+    assert too_long.status_code == 422
+
+    submitted = client.post(
+        f"/api/worker/help-requests/{request['id']}/resource-followups",
+        headers=auth(worker),
+        json={
+            "resource_id": "okdhs_child_care_subsidy",
+            "outcome": "NOT_ELIGIBLE",
+            "details": "Fictional participant reports household income is over the published limit.",
+        },
+    )
+    assert submitted.status_code == 200
+    item = submitted.json()
+    assert item["state"] == "OPEN"
+    assert item["resolution_authority"] == "NONE"
+    assert item["resource_followups"][0]["outcome"] == "NOT_ELIGIBLE"
+    assert item["resource_followups"][0]["review_state"] == "SUBMITTED"
+    assert item["resource_followups"][0]["truth_state"] == "SUPPORTED"
+    assert item["resource_followups"][0]["authority_state"] == "NONE"
+    assert item["shared_resources"][0]["availability_state"] == "NOT_CONFIRMED"
+
+    assert client.post(
+        f"/api/worker/help-requests/{request['id']}/resource-followups",
+        headers=auth(employer),
+        json={"resource_id": "okdhs_child_care_subsidy", "outcome": "RECEIVED_HELP"},
+    ).status_code == 403
+
+    queue = client.get("/api/admin/help-requests", headers=auth(admin)).json()["items"][0]
+    assert queue["resource_followups"][0]["resource_name"] == "Oklahoma Human Services Child Care Subsidy"
+    assert queue["resource_followups"][0]["review_state"] == "SUBMITTED"
+    counts = client.get("/api/admin/control-tower", headers=auth(admin)).json()["counts"]
+    assert counts["resource_followups_recorded"] == 1
+    assert counts["pending_resource_followups"] == 1
+
+    reviewed = client.patch(
+        f"/api/admin/help-requests/{request['id']}",
+        headers=auth(admin),
+        json={"state": "IN_REVIEW", "worker_visible_update": "A coordinator reviewed your update and is checking the next available path."},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["resource_followups"][0]["review_state"] == "REVIEWED"
+    assert reviewed.json()["resource_followups"][0]["reviewed_by"] == "admin"
+    refreshed_counts = client.get("/api/admin/control-tower", headers=auth(admin)).json()["counts"]
+    assert refreshed_counts["pending_resource_followups"] == 0
+
+    worker_view = client.get("/api/worker/help-requests", headers=auth(worker)).json()["items"][0]
+    assert worker_view["resource_followups"][0]["review_state"] == "REVIEWED"
+
+
 def test_worker_help_request_rejects_unknown_blockers_and_oversized_details():
     worker = login("jordan")
     bad_blocker = client.post(

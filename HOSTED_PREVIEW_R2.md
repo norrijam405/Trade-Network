@@ -26,3 +26,10 @@ It is not production persistence, market validation, or regulatory verification.
 - Offer, follow-up, or non-selection reports require that completion report.
 - Cancellation, no-show, and reschedule reports remain available when the interview did not take place and cannot be combined with a completion report.
 - Worker acknowledgement or dispute remains private and does not create a public rating or verified employment record.
+
+## Worker-reported resource follow-through
+- A worker may report what happened after contacting a resource shared on their own help request: help received, no help available, not eligible, unable to reach, referred elsewhere, not contacted yet, or still needs help.
+- Reports are attached to the specific shared resource and request, are length-limited, and return the request to the coordinator review queue.
+- Admin review marks submitted reports as reviewed and is visible in the worker's request history.
+- Worker reports are SUPPORTED platform-recorded statements only. They do not independently verify eligibility, provider availability, assistance, employment, or resolution.
+- The Control Tower counts recorded and pending resource follow-up reports; no request can be marked RESOLVED in this pilot.

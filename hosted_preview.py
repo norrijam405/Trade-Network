@@ -361,6 +361,11 @@ class WorkerHelpReviewBody(BaseModel):
 class WorkerHelpResponseBody(BaseModel):
     message: str
 
+class WorkerResourceFollowupBody(BaseModel):
+    resource_id: str
+    outcome: str
+    details: str = ""
+
 @app.get("/health")
 def health():
     return {"ok": True, "service":"trade-network-r2-preview"}
@@ -727,7 +732,14 @@ def _help_request_with_resources(item):
         resource = resource_lookup.get(receipt.get("resource_id"))
         if resource:
             shared.append({**resource, **receipt})
-    return {**item, "shared_resources": shared}
+    followups = []
+    for receipt in item.get("resource_followups", []):
+        resource = resource_lookup.get(receipt.get("resource_id"))
+        followups.append({
+            **receipt,
+            "resource_name": resource["name"] if resource else receipt.get("resource_id", "Unknown resource"),
+        })
+    return {**item, "shared_resources": shared, "resource_followups": followups}
 
 
 @app.post("/api/worker/help-requests")
@@ -815,6 +827,56 @@ def respond_worker_help_request(request_id: str, body: WorkerHelpResponseBody, a
     item["resolution_authority"] = "NONE"
     return item
 
+
+@app.post("/api/worker/help-requests/{request_id}/resource-followups")
+def submit_worker_resource_followup(request_id: str, body: WorkerResourceFollowupBody, authorization: Optional[str] = Header(None)):
+    u = auth_header(authorization)
+    require_role(u, "WORKER")
+    item = next((x for x in HELP_REQUESTS if x["id"] == request_id and x["worker"] == u["username"]), None)
+    if not item:
+        raise HTTPException(404, "help request not found")
+    if item["state"] == "CLOSED_BY_WORKER":
+        raise HTTPException(409, "worker-closed request cannot receive a resource follow-up")
+    resource_id = body.resource_id.strip()
+    shared_resource_ids = {entry.get("resource_id") for entry in item.get("shared_resources", [])}
+    if resource_id not in shared_resource_ids:
+        raise HTTPException(409, "resource has not been shared on this help request")
+    outcome = body.outcome.strip().upper()
+    allowed_outcomes = {
+        "RECEIVED_HELP",
+        "NO_HELP_AVAILABLE",
+        "NOT_ELIGIBLE",
+        "UNABLE_TO_REACH",
+        "REFERRED_ELSEWHERE",
+        "NOT_CONTACTED_YET",
+        "NEED_MORE_SUPPORT",
+    }
+    if outcome not in allowed_outcomes:
+        raise HTTPException(422, "unsupported resource follow-up outcome")
+    details = body.details.strip()
+    if len(details) > 500:
+        raise HTTPException(422, "resource follow-up details must be 500 characters or fewer")
+    followups = item.setdefault("resource_followups", [])
+    followup = {
+        "id": f"resource-followup-{len(followups) + 1}",
+        "resource_id": resource_id,
+        "outcome": outcome,
+        "details": details,
+        "reported_by": u["username"],
+        "reported_at": now(),
+        "review_state": "SUBMITTED",
+        "truth_state": "SUPPORTED",
+        "authority_state": "NONE",
+    }
+    followups.append(followup)
+    item["state"] = "OPEN"
+    item["worker_visible_update"] = "Your resource update was recorded and sent to the coordinator for review. Trade Network has not independently verified the reported outcome."
+    item["updated_at"] = now()
+    item["last_resource_followup_at"] = item["updated_at"]
+    item["resolution_authority"] = "NONE"
+    return _help_request_with_resources(item)
+
+
 @app.get("/api/admin/help-resources")
 def admin_help_resources(authorization: Optional[str] = Header(None)):
     u = auth_header(authorization)
@@ -875,6 +937,11 @@ def review_worker_help_request(request_id: str, body: WorkerHelpReviewBody, auth
                 "availability_state": "NOT_CONFIRMED",
                 "contact_status": "NOT_CONTACTED_BY_TRADE_NETWORK",
             })
+    for followup in item.setdefault("resource_followups", []):
+        if followup.get("review_state") == "SUBMITTED":
+            followup["review_state"] = "REVIEWED"
+            followup["reviewed_by"] = u["username"]
+            followup["reviewed_at"] = now()
     return _help_request_with_resources(item)
 
 @app.get("/api/admin/control-tower")
@@ -894,6 +961,8 @@ def control_tower(authorization: Optional[str] = Header(None)):
             "customer_requests":len(CUSTOMER_REQUESTS),
             "worker_help_requests":len(HELP_REQUESTS),
             "open_worker_help_requests":len([x for x in HELP_REQUESTS if x["state"] == "OPEN"]),
+            "resource_followups_recorded":sum(len(x.get("resource_followups", [])) for x in HELP_REQUESTS),
+            "pending_resource_followups":sum(1 for x in HELP_REQUESTS for f in x.get("resource_followups", []) if f.get("review_state") == "SUBMITTED"),
         }
     }
 
@@ -987,8 +1056,9 @@ function escapeHtml(value){return String(value??"").replace(/[&<>"']/g,ch=>({"&"
 async function api(path,opt={}){opt.headers={...(opt.headers||{}),"Content-Type":"application/json"};if(token)opt.headers.Authorization="Bearer "+token;const r=await fetch(path,opt);let b={};try{b=await r.json()}catch{}if(!r.ok)throw new Error(b.detail||("HTTP "+r.status));return b}
 function show(id){["worker","employer","customer","admin"].forEach(x=>document.getElementById(x).classList.add("hidden"));document.getElementById(id).classList.remove("hidden");["worker","employer","customer","admin"].forEach(x=>document.getElementById("nav-"+x).classList.remove("active"));document.getElementById("nav-"+id).classList.add("active")}
 async function loadWorkerReceipt(){const r=await api("/api/worker/journey-receipt");const box=document.getElementById("worker-receipt");const events=r.events||[];box.className="item";box.innerHTML='<div class="row"><span class="pill blue">'+r.evidence_scope.replaceAll("_"," ")+'</span><span class="pill">Authority '+r.authority_state+'</span></div><strong>'+events.length+' recorded milestone'+(events.length===1?'':'s')+'</strong><div class="muted" style="margin-top:8px">'+(events.length?events.map(e=>e.event_type.replaceAll("_"," ")+' · '+e.state).join("<br>"):'No journey events recorded yet.')+'</div><div class="muted" style="margin-top:10px;font-size:13px">Not a credential, license, qualifying-hours decision, or regulator acceptance.</div>'}
-async function loadWorkerHelp(){const b=await api("/api/worker/help-requests");const box=document.getElementById("worker-help-status");if(!b.items.length){box.className="item muted";box.textContent="No help request submitted.";return}box.className="item";box.innerHTML=b.items.slice().reverse().map(x=>'<div><strong>'+escapeHtml(x.blocker.replaceAll("_"," "))+'</strong><div class="muted">'+escapeHtml(x.state)+' · '+escapeHtml(x.urgency.replaceAll("_"," "))+'</div><p>'+escapeHtml(x.details||"No additional details supplied.")+'</p><div class="muted" style="font-size:13px">'+escapeHtml(x.notice)+'</div>'+(x.worker_visible_update?'<div class="status">'+escapeHtml(x.worker_visible_update)+'</div>':'')+(x.worker_responses&&x.worker_responses.length?'<div class="status"><strong>Your replies</strong><br>'+x.worker_responses.map(r=>escapeHtml(r.message)).join("<br>")+'</div>':'')+(x.shared_resources&&x.shared_resources.length?'<div class="status"><strong>Possible resources shared</strong>'+x.shared_resources.map(r=>'<div style="margin-top:10px"><a href="'+escapeHtml(r.website)+'" target="_blank" rel="noopener">'+escapeHtml(r.name)+'</a><div>'+escapeHtml(r.summary)+'</div><div class="muted">Eligibility: '+escapeHtml(r.eligibility)+'</div><div class="muted">Contact: '+escapeHtml(r.contact)+'</div><span class="pill">'+escapeHtml(r.availability_state)+'</span></div>').join("")+'<div class="muted" style="margin-top:8px">Trade Network has not contacted these organizations or confirmed openings, eligibility, or assistance.</div></div>':'')+(x.state==="WAITING_ON_WORKER"?'<input id="help-response-'+escapeHtml(x.id)+'" maxlength="500" placeholder="Reply to the coordinator"><button class="btn" onclick="respondWorkerHelp(\''+escapeHtml(x.id)+'\')">Send reply</button>':'')+(x.state!=="CLOSED_BY_WORKER"?'<button class="btn secondary" onclick="closeWorkerHelp(\''+escapeHtml(x.id)+'\')">Close my request</button>':'<span class="pill">Closed by you</span>')+'<span class="pill blue">'+escapeHtml(x.truth_state)+'</span></div>').join("<hr>")}
+async function loadWorkerHelp(){const b=await api("/api/worker/help-requests");const box=document.getElementById("worker-help-status");if(!b.items.length){box.className="item muted";box.textContent="No help request submitted.";return}box.className="item";box.innerHTML=b.items.slice().reverse().map(x=>'<div><strong>'+escapeHtml(x.blocker.replaceAll("_"," "))+'</strong><div class="muted">'+escapeHtml(x.state)+' · '+escapeHtml(x.urgency.replaceAll("_"," "))+'</div><p>'+escapeHtml(x.details||"No additional details supplied.")+'</p><div class="muted" style="font-size:13px">'+escapeHtml(x.notice)+'</div>'+(x.worker_visible_update?'<div class="status">'+escapeHtml(x.worker_visible_update)+'</div>':'')+(x.worker_responses&&x.worker_responses.length?'<div class="status"><strong>Your replies</strong><br>'+x.worker_responses.map(r=>escapeHtml(r.message)).join("<br>")+'</div>':'')+(x.shared_resources&&x.shared_resources.length?'<div class="status"><strong>Possible resources shared</strong>'+x.shared_resources.map(r=>'<div style="margin-top:10px"><a href="'+escapeHtml(r.website)+'" target="_blank" rel="noopener">'+escapeHtml(r.name)+'</a><div>'+escapeHtml(r.summary)+'</div><div class="muted">Eligibility: '+escapeHtml(r.eligibility)+'</div><div class="muted">Contact: '+escapeHtml(r.contact)+'</div><span class="pill">'+escapeHtml(r.availability_state)+'</span>'+(x.state!=="CLOSED_BY_WORKER"?'<label>What happened when you contacted them?</label><select id="resource-followup-outcome-'+escapeHtml(x.id)+'-'+escapeHtml(r.id)+'"><option value="NOT_CONTACTED_YET">I have not contacted them yet</option><option value="RECEIVED_HELP">I received help</option><option value="NO_HELP_AVAILABLE">No help was available</option><option value="NOT_ELIGIBLE">I was not eligible</option><option value="UNABLE_TO_REACH">I could not reach them</option><option value="REFERRED_ELSEWHERE">They referred me elsewhere</option><option value="NEED_MORE_SUPPORT">I still need help</option></select><input id="resource-followup-note-'+escapeHtml(x.id)+'-'+escapeHtml(r.id)+'" maxlength="500" placeholder="Optional details for the coordinator"><button class="btn" onclick="submitResourceFollowup(\\''+escapeHtml(x.id)+'\\',\\''+escapeHtml(r.id)+'\\')">Send update</button>':'')+'</div>').join("")+'<div class="muted" style="margin-top:8px">Your report is shared with the coordinator. Trade Network has not independently verified the outcome or confirmed assistance.</div></div>':'')+(x.resource_followups&&x.resource_followups.length?'<div class="status"><strong>Your resource updates</strong>'+x.resource_followups.map(f=>'<div>'+escapeHtml(f.resource_name)+' · '+escapeHtml(f.outcome.replaceAll("_"," "))+' · '+escapeHtml(f.review_state||"SUBMITTED")+(f.details?'<p>'+escapeHtml(f.details)+'</p>':'')+'</div>').join("")+'</div>':'')+(x.state==="WAITING_ON_WORKER"?'<input id="help-response-'+escapeHtml(x.id)+'" maxlength="500" placeholder="Reply to the coordinator"><button class="btn" onclick="respondWorkerHelp(\''+escapeHtml(x.id)+'\')">Send reply</button>':'')+(x.state!=="CLOSED_BY_WORKER"?'<button class="btn secondary" onclick="closeWorkerHelp(\''+escapeHtml(x.id)+'\')">Close my request</button>':'<span class="pill">Closed by you</span>')+'<span class="pill blue">'+escapeHtml(x.truth_state)+'</span></div>').join("<hr>")}
 async function respondWorkerHelp(id){try{const input=document.getElementById("help-response-"+id);await api("/api/worker/help-requests/"+id+"/respond",{method:"POST",body:JSON.stringify({message:input?input.value:""})});await loadWorkerHelp();await loadNext("worker-next")}catch(e){alert(e.message)}}
+async function submitResourceFollowup(requestId,resourceId){try{const outcome=document.getElementById("resource-followup-outcome-"+requestId+"-"+resourceId);const note=document.getElementById("resource-followup-note-"+requestId+"-"+resourceId);await api("/api/worker/help-requests/"+requestId+"/resource-followups",{method:"POST",body:JSON.stringify({resource_id:resourceId,outcome:outcome?outcome.value:"",details:note?note.value:""})});await loadWorkerHelp();await loadNext("worker-next")}catch(e){alert(e.message)}}
 async function submitWorkerHelp(){try{await api("/api/worker/help-requests",{method:"POST",body:JSON.stringify({blocker:document.getElementById("help-blocker").value,details:document.getElementById("help-details").value,urgency:document.getElementById("help-urgency").value})});document.getElementById("help-details").value="";await loadWorkerHelp()}catch(e){alert(e.message)}}
 async function closeWorkerHelp(id){try{await api("/api/worker/help-requests/"+id+"/close",{method:"POST",body:"{}"});await loadWorkerHelp()}catch(e){alert(e.message)}}
 async function reviewHelpRequest(id,state){try{const input=document.getElementById("help-update-"+id);const selector=document.getElementById("help-resources-"+id);const resource_ids=state==="WAITING_ON_WORKER"&&selector?Array.from(selector.selectedOptions).map(option=>option.value):[];const typedUpdate=input?input.value:"";const worker_visible_update=typedUpdate||(resource_ids.length?"A coordinator shared possible resources for your blocker. Contact each organization directly to confirm current eligibility and availability, then tell us what happened.":"");await api("/api/admin/help-requests/"+id,{method:"PATCH",body:JSON.stringify({state,worker_visible_update,resource_ids})});await loadAdmin()}catch(e){alert(e.message)}}
@@ -1007,7 +1077,7 @@ async function reportMeetingCompletion(id){try{await api("/api/partner/meetings/
 async function recordMeetingOutcome(id){try{const status=document.getElementById("meeting-outcome-"+id).value;const note=document.getElementById("meeting-note-"+id).value;await api("/api/partner/meetings/"+id+"/outcome",{method:"POST",body:JSON.stringify({status,note})});await loadEmployer();await loadNext("employer-next")}catch(e){alert(e.message)}}
 async function respondMeetingOutcome(id,response){try{const note=document.getElementById("worker-outcome-note-"+id).value;await api("/api/worker/meetings/"+id+"/outcome-response",{method:"POST",body:JSON.stringify({response,note})});await loadWorkerConv();await loadNext("worker-next")}catch(e){alert(e.message)}}
 async function submitCustomer(){const b=await api("/api/customer/requests",{method:"POST",body:JSON.stringify({service_category:document.getElementById("service").value,description:document.getElementById("desc").value,location_text:document.getElementById("loc").value})});document.getElementById("customer-status").innerHTML='<div class="item"><strong>'+b.state+'</strong><div class="muted">Matched business: '+b.matched_business+'</div><span class="pill blue">'+b.truth_state+'</span></div>'}
-async function loadAdmin(){const b=await api("/api/admin/control-tower");document.getElementById("metrics").innerHTML=Object.entries(b.counts).map(([k,v])=>'<div class="item"><div class="metric">'+v+'</div><div class="muted">'+k.replaceAll("_"," ")+'</div></div>').join("");const resources=await api("/api/admin/help-resources");const q=await api("/api/admin/help-requests");document.getElementById("admin-help").innerHTML=q.items.length?q.items.map(x=>'<div class="item"><strong>'+escapeHtml(x.worker_name)+'</strong><div class="muted">'+escapeHtml(x.blocker.replaceAll("_"," "))+' · '+escapeHtml(x.urgency.replaceAll("_"," "))+' · '+escapeHtml(x.state)+'</div><p>'+escapeHtml(x.details||"No additional details.")+'</p>'+(x.worker_visible_update?'<div class="status">'+escapeHtml(x.worker_visible_update)+'</div>':'')+(x.worker_responses&&x.worker_responses.length?'<div class="status"><strong>Worker replies</strong><br>'+x.worker_responses.map(r=>escapeHtml(r.message)).join("<br>")+'</div>':'')+(x.state!=="CLOSED_BY_WORKER"?'<label>Possible resources to share (choose up to 3)</label><select id="help-resources-'+escapeHtml(x.id)+'" multiple size="3">'+resources.items.filter(r=>r.blockers.includes(x.blocker)).map(r=>'<option value="'+escapeHtml(r.id)+'">'+escapeHtml(r.name)+'</option>').join("")+'</select>':'')+(x.state!=="CLOSED_BY_WORKER"?'<input id="help-update-'+escapeHtml(x.id)+'" placeholder="Optional worker-visible update" maxlength="500"><button class="btn secondary" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'IN_REVIEW\')">Mark in review</button><button class="btn gold" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'WAITING_ON_WORKER\')">Share & request worker follow-up</button>':'<span class="pill">Closed by worker</span>')+'<span class="pill blue">'+escapeHtml(x.truth_state)+'</span></div>').join(""):'<div class="item muted">No worker help requests recorded.</div>'}
+async function loadAdmin(){const b=await api("/api/admin/control-tower");document.getElementById("metrics").innerHTML=Object.entries(b.counts).map(([k,v])=>'<div class="item"><div class="metric">'+v+'</div><div class="muted">'+k.replaceAll("_"," ")+'</div></div>').join("");const resources=await api("/api/admin/help-resources");const q=await api("/api/admin/help-requests");document.getElementById("admin-help").innerHTML=q.items.length?q.items.map(x=>'<div class="item"><strong>'+escapeHtml(x.worker_name)+'</strong><div class="muted">'+escapeHtml(x.blocker.replaceAll("_"," "))+' · '+escapeHtml(x.urgency.replaceAll("_"," "))+' · '+escapeHtml(x.state)+'</div><p>'+escapeHtml(x.details||"No additional details.")+'</p>'+(x.worker_visible_update?'<div class="status">'+escapeHtml(x.worker_visible_update)+'</div>':'')+(x.worker_responses&&x.worker_responses.length?'<div class="status"><strong>Worker replies</strong><br>'+x.worker_responses.map(r=>escapeHtml(r.message)).join("<br>")+'</div>':'')+(x.resource_followups&&x.resource_followups.length?'<div class="status"><strong>Resource follow-up reports</strong>'+x.resource_followups.map(f=>'<div style="margin-top:8px"><strong>'+escapeHtml(f.resource_name)+'</strong> · '+escapeHtml(f.outcome.replaceAll("_"," "))+' · '+escapeHtml(f.review_state||"SUBMITTED")+'<p>'+escapeHtml(f.details||"No additional details supplied.")+'</p><span class="pill">'+escapeHtml(f.truth_state)+' · Authority '+escapeHtml(f.authority_state)+'</span></div>').join("")+'</div>':'')+(x.state!=="CLOSED_BY_WORKER"?'<label>Possible resources to share (choose up to 3)</label><select id="help-resources-'+escapeHtml(x.id)+'" multiple size="3">'+resources.items.filter(r=>r.blockers.includes(x.blocker)).map(r=>'<option value="'+escapeHtml(r.id)+'">'+escapeHtml(r.name)+'</option>').join("")+'</select>':'')+(x.state!=="CLOSED_BY_WORKER"?'<input id="help-update-'+escapeHtml(x.id)+'" placeholder="Optional worker-visible update" maxlength="500"><button class="btn secondary" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'IN_REVIEW\')">Mark in review</button><button class="btn gold" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'WAITING_ON_WORKER\')">Share & request worker follow-up</button>':'<span class="pill">Closed by worker</span>')+'<span class="pill blue">'+escapeHtml(x.truth_state)+'</span></div>').join(""):'<div class="item muted">No worker help requests recorded.</div>'}
 loginAs("jordan");
 </script></body></html>"""
 
