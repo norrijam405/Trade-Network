@@ -580,6 +580,17 @@ def test_resource_followup_triage_is_admin_only_and_never_resolves_request(outco
     assert "coordinator_triage" not in worker_view["resource_followups"][0]
 
 
+
+def test_admin_triage_draft_button_prefills_worker_update_without_sending():
+    page = client.get("/")
+    assert page.status_code == 200
+    assert 'onclick="draftResourceFollowupUpdate(this)"' in page.text
+    assert "Draft worker update" in page.text
+    assert "function draftResourceFollowupUpdate(button)" in page.text
+    draft_function = page.text.split("function draftResourceFollowupUpdate(button)", 1)[1].split("\n", 1)[0]
+    assert "api(" not in draft_function
+
+
 def test_worker_help_request_rejects_unknown_blockers_and_oversized_details():
     worker = login("jordan")
     bad_blocker = client.post(
