@@ -530,6 +530,56 @@ def test_worker_resource_followup_returns_to_admin_queue_and_gets_reviewed():
     assert worker_view["resource_followups"][0]["review_state"] == "REVIEWED"
 
 
+@pytest.mark.parametrize(
+    ("outcome", "expected_priority"),
+    [
+        ("RECEIVED_HELP", "FOLLOW_UP"),
+        ("NO_HELP_AVAILABLE", "HIGH"),
+        ("NOT_ELIGIBLE", "HIGH"),
+        ("UNABLE_TO_REACH", "NORMAL"),
+        ("REFERRED_ELSEWHERE", "HIGH"),
+        ("NOT_CONTACTED_YET", "NORMAL"),
+        ("NEED_MORE_SUPPORT", "URGENT"),
+    ],
+)
+def test_resource_followup_triage_is_admin_only_and_never_resolves_request(outcome, expected_priority):
+    worker = login("jordan")
+    admin = login("admin")
+    request = client.post(
+        "/api/worker/help-requests",
+        headers=auth(worker),
+        json={"blocker": "CHILDCARE", "details": "Fictional worker needs support around a new shift."},
+    ).json()
+    shared = client.patch(
+        f"/api/admin/help-requests/{request['id']}",
+        headers=auth(admin),
+        json={"state": "WAITING_ON_WORKER", "resource_ids": ["okdhs_child_care_subsidy"]},
+    )
+    assert shared.status_code == 200
+
+    submitted = client.post(
+        f"/api/worker/help-requests/{request['id']}/resource-followups",
+        headers=auth(worker),
+        json={"resource_id": "okdhs_child_care_subsidy", "outcome": outcome},
+    )
+    assert submitted.status_code == 200
+    worker_result = submitted.json()
+    assert worker_result["state"] == "OPEN"
+    assert worker_result["resolution_authority"] == "NONE"
+    assert "coordinator_triage" not in worker_result["resource_followups"][0]
+
+    admin_item = client.get("/api/admin/help-requests", headers=auth(admin)).json()["items"][0]
+    triage = admin_item["resource_followups"][0]["coordinator_triage"]
+    assert triage["priority"] == expected_priority
+    assert triage["human_review_required"] is True
+    assert triage["next_step"]
+    assert admin_item["state"] == "OPEN"
+    assert admin_item["resolution_authority"] == "NONE"
+
+    worker_view = client.get("/api/worker/help-requests", headers=auth(worker)).json()["items"][0]
+    assert "coordinator_triage" not in worker_view["resource_followups"][0]
+
+
 def test_worker_help_request_rejects_unknown_blockers_and_oversized_details():
     worker = login("jordan")
     bad_blocker = client.post(

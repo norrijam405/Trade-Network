@@ -724,8 +724,63 @@ SUPPORT_RESOURCES = [
     },
 ]
 
+RESOURCE_FOLLOWUP_TRIAGE = {
+    "RECEIVED_HELP": {
+        "priority": "FOLLOW_UP",
+        "next_step": "Ask the worker whether the original blocker is actually cleared. Do not close the request based on reported help receipt alone.",
+    },
+    "NO_HELP_AVAILABLE": {
+        "priority": "HIGH",
+        "next_step": "Review alternative blocker-matched resources. Refresh official source details before sharing another option.",
+    },
+    "NOT_ELIGIBLE": {
+        "priority": "HIGH",
+        "next_step": "Review alternative resources and their published eligibility information. Do not infer or override the provider's eligibility decision.",
+    },
+    "UNABLE_TO_REACH": {
+        "priority": "NORMAL",
+        "next_step": "Check the official contact route and published contact hours, or consider another source-checked option.",
+    },
+    "REFERRED_ELSEWHERE": {
+        "priority": "HIGH",
+        "next_step": "Ask the worker for the referred organization and destination details, then verify its official source before sharing it.",
+    },
+    "NOT_CONTACTED_YET": {
+        "priority": "NORMAL",
+        "next_step": "Ask whether the worker needs help preparing to contact the resource or would prefer a later check-in. No unsuccessful contact has been reported.",
+    },
+    "NEED_MORE_SUPPORT": {
+        "priority": "URGENT",
+        "next_step": "Prioritize human follow-up: clarify the remaining blocker with the worker and identify a practical alternative next step.",
+    },
+}
 
-def _help_request_with_resources(item):
+
+def _help_request_with_resources(item, include_coordinator_triage=False):
+    resource_lookup = {resource["id"]: resource for resource in SUPPORT_RESOURCES}
+    shared = []
+    for receipt in item.get("shared_resources", []):
+        resource = resource_lookup.get(receipt.get("resource_id"))
+        if resource:
+            shared.append({**resource, **receipt})
+    followups = []
+    for receipt in item.get("resource_followups", []):
+        resource = resource_lookup.get(receipt.get("resource_id"))
+        enriched = {
+            **receipt,
+            "resource_name": resource["name"] if resource else receipt.get("resource_id", "Unknown resource"),
+        }
+        if include_coordinator_triage:
+            triage = RESOURCE_FOLLOWUP_TRIAGE.get(receipt.get("outcome"), {
+                "priority": "REVIEW",
+                "next_step": "Review the worker report and determine the next step manually. No automated action has been taken.",
+            })
+            enriched["coordinator_triage"] = {
+                **triage,
+                "human_review_required": True,
+            }
+        followups.append(enriched)
+    return {**item, "shared_resources": shared, "resource_followups": followups}
     resource_lookup = {resource["id"]: resource for resource in SUPPORT_RESOURCES}
     shared = []
     for receipt in item.get("shared_resources", []):
@@ -888,7 +943,7 @@ def admin_help_resources(authorization: Optional[str] = Header(None)):
 def admin_help_requests(authorization: Optional[str] = Header(None)):
     u = auth_header(authorization)
     require_role(u, "ADMIN")
-    return {"items": [_help_request_with_resources(x) for x in HELP_REQUESTS], "truth_state": "SUPPORTED_PLATFORM_ACTIVITY_ONLY"}
+    return {"items": [_help_request_with_resources(x, include_coordinator_triage=True) for x in HELP_REQUESTS], "truth_state": "SUPPORTED_PLATFORM_ACTIVITY_ONLY"}
 
 @app.patch("/api/admin/help-requests/{request_id}")
 def review_worker_help_request(request_id: str, body: WorkerHelpReviewBody, authorization: Optional[str] = Header(None)):
@@ -942,7 +997,7 @@ def review_worker_help_request(request_id: str, body: WorkerHelpReviewBody, auth
             followup["review_state"] = "REVIEWED"
             followup["reviewed_by"] = u["username"]
             followup["reviewed_at"] = now()
-    return _help_request_with_resources(item)
+    return _help_request_with_resources(item, include_coordinator_triage=True)
 
 @app.get("/api/admin/control-tower")
 def control_tower(authorization: Optional[str] = Header(None)):
@@ -1077,7 +1132,7 @@ async function reportMeetingCompletion(id){try{await api("/api/partner/meetings/
 async function recordMeetingOutcome(id){try{const status=document.getElementById("meeting-outcome-"+id).value;const note=document.getElementById("meeting-note-"+id).value;await api("/api/partner/meetings/"+id+"/outcome",{method:"POST",body:JSON.stringify({status,note})});await loadEmployer();await loadNext("employer-next")}catch(e){alert(e.message)}}
 async function respondMeetingOutcome(id,response){try{const note=document.getElementById("worker-outcome-note-"+id).value;await api("/api/worker/meetings/"+id+"/outcome-response",{method:"POST",body:JSON.stringify({response,note})});await loadWorkerConv();await loadNext("worker-next")}catch(e){alert(e.message)}}
 async function submitCustomer(){const b=await api("/api/customer/requests",{method:"POST",body:JSON.stringify({service_category:document.getElementById("service").value,description:document.getElementById("desc").value,location_text:document.getElementById("loc").value})});document.getElementById("customer-status").innerHTML='<div class="item"><strong>'+b.state+'</strong><div class="muted">Matched business: '+b.matched_business+'</div><span class="pill blue">'+b.truth_state+'</span></div>'}
-async function loadAdmin(){const b=await api("/api/admin/control-tower");document.getElementById("metrics").innerHTML=Object.entries(b.counts).map(([k,v])=>'<div class="item"><div class="metric">'+v+'</div><div class="muted">'+k.replaceAll("_"," ")+'</div></div>').join("");const resources=await api("/api/admin/help-resources");const q=await api("/api/admin/help-requests");document.getElementById("admin-help").innerHTML=q.items.length?q.items.map(x=>'<div class="item"><strong>'+escapeHtml(x.worker_name)+'</strong><div class="muted">'+escapeHtml(x.blocker.replaceAll("_"," "))+' · '+escapeHtml(x.urgency.replaceAll("_"," "))+' · '+escapeHtml(x.state)+'</div><p>'+escapeHtml(x.details||"No additional details.")+'</p>'+(x.worker_visible_update?'<div class="status">'+escapeHtml(x.worker_visible_update)+'</div>':'')+(x.worker_responses&&x.worker_responses.length?'<div class="status"><strong>Worker replies</strong><br>'+x.worker_responses.map(r=>escapeHtml(r.message)).join("<br>")+'</div>':'')+(x.resource_followups&&x.resource_followups.length?'<div class="status"><strong>Resource follow-up reports</strong>'+x.resource_followups.map(f=>'<div style="margin-top:8px"><strong>'+escapeHtml(f.resource_name)+'</strong> · '+escapeHtml(f.outcome.replaceAll("_"," "))+' · '+escapeHtml(f.review_state||"SUBMITTED")+'<p>'+escapeHtml(f.details||"No additional details supplied.")+'</p><span class="pill">'+escapeHtml(f.truth_state)+' · Authority '+escapeHtml(f.authority_state)+'</span></div>').join("")+'</div>':'')+(x.state!=="CLOSED_BY_WORKER"?'<label>Possible resources to share (choose up to 3)</label><select id="help-resources-'+escapeHtml(x.id)+'" multiple size="3">'+resources.items.filter(r=>r.blockers.includes(x.blocker)).map(r=>'<option value="'+escapeHtml(r.id)+'">'+escapeHtml(r.name)+'</option>').join("")+'</select>':'')+(x.state!=="CLOSED_BY_WORKER"?'<input id="help-update-'+escapeHtml(x.id)+'" placeholder="Optional worker-visible update" maxlength="500"><button class="btn secondary" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'IN_REVIEW\')">Mark in review</button><button class="btn gold" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'WAITING_ON_WORKER\')">Share & request worker follow-up</button>':'<span class="pill">Closed by worker</span>')+'<span class="pill blue">'+escapeHtml(x.truth_state)+'</span></div>').join(""):'<div class="item muted">No worker help requests recorded.</div>'}
+async function loadAdmin(){const b=await api("/api/admin/control-tower");document.getElementById("metrics").innerHTML=Object.entries(b.counts).map(([k,v])=>'<div class="item"><div class="metric">'+v+'</div><div class="muted">'+k.replaceAll("_"," ")+'</div></div>').join("");const resources=await api("/api/admin/help-resources");const q=await api("/api/admin/help-requests");document.getElementById("admin-help").innerHTML=q.items.length?q.items.map(x=>'<div class="item"><strong>'+escapeHtml(x.worker_name)+'</strong><div class="muted">'+escapeHtml(x.blocker.replaceAll("_"," "))+' · '+escapeHtml(x.urgency.replaceAll("_"," "))+' · '+escapeHtml(x.state)+'</div><p>'+escapeHtml(x.details||"No additional details.")+'</p>'+(x.worker_visible_update?'<div class="status">'+escapeHtml(x.worker_visible_update)+'</div>':'')+(x.worker_responses&&x.worker_responses.length?'<div class="status"><strong>Worker replies</strong><br>'+x.worker_responses.map(r=>escapeHtml(r.message)).join("<br>")+'</div>':'')+(x.resource_followups&&x.resource_followups.length?'<div class="status"><strong>Resource follow-up reports</strong>'+x.resource_followups.map(f=>'<div style="margin-top:8px"><strong>'+escapeHtml(f.resource_name)+'</strong> · '+escapeHtml(f.outcome.replaceAll("_"," "))+' · '+escapeHtml(f.review_state||"SUBMITTED")+'<p>'+escapeHtml(f.details||"No additional details supplied.")+'</p><span class="pill">'+escapeHtml(f.truth_state)+' · Authority '+escapeHtml(f.authority_state)+'</span>'+(f.coordinator_triage?'<div class="status"><strong>Coordinator prompt · '+escapeHtml(f.coordinator_triage.priority)+'</strong><p>'+escapeHtml(f.coordinator_triage.next_step)+'</p><div class="muted">Human review required; no action was taken automatically.</div></div>':'')+'</div>').join("")+'</div>':'')+(x.state!=="CLOSED_BY_WORKER"?'<label>Possible resources to share (choose up to 3)</label><select id="help-resources-'+escapeHtml(x.id)+'" multiple size="3">'+resources.items.filter(r=>r.blockers.includes(x.blocker)).map(r=>'<option value="'+escapeHtml(r.id)+'">'+escapeHtml(r.name)+'</option>').join("")+'</select>':'')+(x.state!=="CLOSED_BY_WORKER"?'<input id="help-update-'+escapeHtml(x.id)+'" placeholder="Optional worker-visible update" maxlength="500"><button class="btn secondary" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'IN_REVIEW\')">Mark in review</button><button class="btn gold" onclick="reviewHelpRequest(\''+escapeHtml(x.id)+'\',\'WAITING_ON_WORKER\')">Share & request worker follow-up</button>':'<span class="pill">Closed by worker</span>')+'<span class="pill blue">'+escapeHtml(x.truth_state)+'</span></div>').join(""):'<div class="item muted">No worker help requests recorded.</div>'}
 loginAs("jordan");
 </script></body></html>"""
 

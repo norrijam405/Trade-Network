@@ -33,3 +33,11 @@ It is not production persistence, market validation, or regulatory verification.
 - Admin review marks submitted reports as reviewed and is visible in the worker's request history.
 - Worker reports are SUPPORTED platform-recorded statements only. They do not independently verify eligibility, provider availability, assistance, employment, or resolution.
 - The Control Tower counts recorded and pending resource follow-up reports; no request can be marked RESOLVED in this pilot.
+
+## Coordinator triage prompts
+- Admin help-request views receive an outcome-specific coordinator prompt and a priority hint for each worker resource follow-up.
+- The prompt is a bounded human-review aid, not an automated decision, provider contact, eligibility determination, or resource-availability signal.
+- The prompt remains hidden from the worker-facing API; workers see only their submitted report and its review state.
+- A report of RECEIVED_HELP prompts the coordinator to ask whether the original blocker is actually cleared. It never resolves or closes the request automatically.
+- NO_HELP_AVAILABLE and NOT_ELIGIBLE prompt review of alternative blocker-matched resources; UNABLE_TO_REACH prompts a contact-route check; REFERRED_ELSEWHERE prompts source validation; NOT_CONTACTED_YET prompts a supportive check-in; NEED_MORE_SUPPORT is flagged for prioritized human follow-up.
+
